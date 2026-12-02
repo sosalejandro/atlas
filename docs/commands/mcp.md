@@ -31,6 +31,7 @@ one has a field:
 | The spans predate the working tree | `index_freshness` | The file moved since the scan; the line numbers are wrong |
 | The edge itself may be wrong | `resolution_tier` | How grunnr bound this call. `syntactic` is a guess. |
 | Grunnr chose between candidates | `ambiguous` | More than one symbol matched; one was picked |
+| The answer is from a different repo, or an unknown revision | `contract_version`, `tree_root`, `index_commit` | What the index is an index OF (see below) |
 
 An agent that ignores these will confidently delete a symbol with 400 callers
 because a capped `callers()` showed it five.
@@ -300,6 +301,39 @@ carries one.)
 
 States come from `packages/indexfresh`: `current`, `stale`, `absent`,
 `deleted`, `unreadable`. Only `current` is safe to cite.
+
+## The response contract: `contract_version`, `index_commit`, `tree_root`
+
+Every successful tool result — including the `no_data` shapes and `doctor`
+itself — carries three fields that say what the index is an index OF:
+
+```json
+"contract_version": "1",
+"index_commit": "4b7c9167cdd44d05fdd9bf45c8d64ea70c7ba2e3",
+"tree_root": "/home/you/checkout/project"
+```
+
+- `contract_version` is the version of the response contract between grunnr
+  and a consuming orchestrator (Volley Relay defines it, in
+  `docs/backlog/RELAY-ATLAS-contract.md` on its side). A consumer built
+  against a different version must refuse the answer, the same way it refuses
+  a protocol revision it cannot speak. `grunnr mcp --json` also advertises it
+  at the top level of its description.
+- `index_commit` is the commit HEAD pointed at when the scan that produced the
+  current index started. It is stamped inside the ingest transaction, so it
+  can never describe a scan that did not commit, and it moves with every
+  re-scan — including one run against a server that is already serving. An
+  **empty** string means "not attested": the index predates the key, or the
+  scanned tree is not a git repository. Not attested is not the same as
+  "current HEAD", and a consumer that needs the attestation must refuse
+  rather than guess.
+- `tree_root` is the absolute path the scan walked. The paths inside every
+  result are repository-relative; this is what makes them citable to a human,
+  and what lets a consumer tell two checkouts of the same project apart.
+
+A store too broken to read its own provenance fails the call instead of
+answering with silent empty fields: a false "not attested" is worse than a
+visible error.
 
 ## Protocol details
 

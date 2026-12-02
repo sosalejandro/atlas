@@ -165,7 +165,11 @@ func onboardScan(ctx context.Context, root string) (
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("onboard: open store %s: %w", dbPath, err)
 	}
-	if _, err := s.Ingest(ctx, idx, store.IngestOptions{GeneratedGlobs: loaded.Scan.Generated}); err != nil {
+	if _, err := s.Ingest(ctx, idx, store.IngestOptions{
+		GeneratedGlobs: loaded.Scan.Generated,
+		IndexCommit:    currentGitRef(root),
+		TreeRoot:       root,
+	}); err != nil {
 		_ = s.Close()
 		return nil, nil, nil, fmt.Errorf("onboard: ingest project: %w", err)
 	}

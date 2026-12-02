@@ -31,12 +31,13 @@ type Options struct {
 	Name    string
 	Version string
 
-	Graph     GraphIndex
-	Coverage  CoverageIndex
-	Scorer    Scorer
-	Freshness FreshnessFunc
-	Doctor    DoctorFunc
-	Limits    Limits
+	Graph      GraphIndex
+	Coverage   CoverageIndex
+	Scorer     Scorer
+	Freshness  FreshnessFunc
+	Doctor     DoctorFunc
+	Provenance ProvenanceFunc
+	Limits     Limits
 }
 
 // Server is one MCP stdio session.
@@ -47,10 +48,11 @@ type Options struct {
 // output stream and a whole class of interleaving bugs in a protocol where a
 // half-written frame corrupts every message after it.
 type Server struct {
-	tools   []tool
-	byName  map[string]tool
-	name    string
-	version string
+	tools      []tool
+	byName     map[string]tool
+	name       string
+	version    string
+	provenance ProvenanceFunc
 
 	initialized bool
 	negotiated  string
@@ -75,10 +77,11 @@ func New(opts Options) (*Server, error) {
 		limits:    opts.Limits.withDefaults(),
 	}
 	s := &Server{
-		tools:   ts.catalog(),
-		byName:  map[string]tool{},
-		name:    orDefault(opts.Name, "grunnr"),
-		version: orDefault(opts.Version, "dev"),
+		tools:      ts.catalog(),
+		byName:     map[string]tool{},
+		name:       orDefault(opts.Name, "grunnr"),
+		version:    orDefault(opts.Version, "dev"),
+		provenance: opts.Provenance,
 	}
 	for _, t := range s.tools {
 		s.byName[t.Name] = t
@@ -278,7 +281,7 @@ func (s *Server) handleToolsCall(ctx context.Context, req rpcRequest) rpcRespons
 	}
 
 	result, err := t.Handle(ctx, args)
-	return s.respondToCall(req, result, err)
+	return s.respondToCall(ctx, req, result, err)
 }
 
 // respondToCall maps a handler's outcome onto the right channel.
@@ -287,7 +290,7 @@ func (s *Server) handleToolsCall(ctx context.Context, req rpcRequest) rpcRespons
 //   - answerError -> isError result. The QUESTION was wrong; the model must ask
 //     a different one, and can only do that if it can read the explanation.
 //   - anything else -> -32603. Not something the agent can repair.
-func (s *Server) respondToCall(req rpcRequest, result any, err error) rpcResponse {
+func (s *Server) respondToCall(ctx context.Context, req rpcRequest, result any, err error) rpcResponse {
 	var argErr argError
 	if errors.As(err, &argErr) {
 		return errorFor(req.ID, CodeInvalidParams, argErr.Error(), nil)
@@ -302,7 +305,7 @@ func (s *Server) respondToCall(req rpcRequest, result any, err error) rpcRespons
 	if err != nil {
 		return errorFor(req.ID, CodeInternalError, "grunnr: "+err.Error(), nil)
 	}
-	return s.successResult(req, result)
+	return s.successResult(ctx, req, result)
 }
 
 // successResult emits the result twice: as structuredContent, and serialised
@@ -311,16 +314,65 @@ func (s *Server) respondToCall(req rpcRequest, result any, err error) rpcRespons
 // The duplication is the spec's own recommendation and it is load-bearing in
 // practice — most clients shipping today render only `content`, so a
 // structured-only answer shows the model an empty tool result.
-func (s *Server) successResult(req rpcRequest, result any) rpcResponse {
-	text, err := encodeMessage(result)
+//
+// Before emission it stamps the response contract onto the result
+// (stampContract): contract_version, index_commit and tree_root join every
+// tool's own fields. The stamp lives HERE rather than in each result type
+// because the contract's whole point is that no result can forget it — a
+// field that every handler must remember to attach is a field the next
+// handler will forget, and the payload structs in payload.go document each
+// tool's OWN fields, not the contract's.
+func (s *Server) successResult(ctx context.Context, req rpcRequest, result any) rpcResponse {
+	stamped, err := s.stampContract(ctx, result)
+	if err != nil {
+		return errorFor(req.ID, CodeInternalError, "grunnr: "+err.Error(), nil)
+	}
+	text, err := encodeMessage(stamped)
 	if err != nil {
 		return errorFor(req.ID, CodeInternalError, "grunnr: encode tool result: "+err.Error(), nil)
 	}
 	return resultFor(req.ID, map[string]any{
 		"content":           []map[string]any{{"type": "text", "text": string(text)}},
-		"structuredContent": result,
+		"structuredContent": stamped,
 		"isError":           false,
 	})
+}
+
+// stampContract returns the result as a JSON object carrying the contract
+// fields. It is the one seam every successful tool result passes through,
+// which is what makes the three fields a property of the server rather than
+// a habit of its handlers: the no_data shapes and the doctor report get them
+// exactly the way a query result does, and a tool added tomorrow gets them
+// without being told.
+//
+// An empty IndexCommit or TreeRoot is emitted, not omitted: the contract
+// reader's rule is that the field is present, and "not attested" is a
+// different, honest answer from "nothing to say" — an orchestrator gates on
+// the empty string, and cannot gate on a field that is sometimes missing.
+func (s *Server) stampContract(ctx context.Context, result any) (map[string]any, error) {
+	prov := Provenance{}
+	if s.provenance != nil {
+		p, err := s.provenance(ctx)
+		if err != nil {
+			// Fail the call rather than answer with silent provenance: a
+			// store that cannot say what its index is an index of is a
+			// store whose rows cannot be vouched for either.
+			return nil, fmt.Errorf("read index provenance: %w", err)
+		}
+		prov = p
+	}
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return nil, fmt.Errorf("encode tool result: %w", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return nil, fmt.Errorf("tool result is not a JSON object")
+	}
+	m["contract_version"] = ContractVersion
+	m["index_commit"] = prov.IndexCommit
+	m["tree_root"] = prov.TreeRoot
+	return m, nil
 }
 
 // ToolDescriptor is one advertised tool, as plain data.
@@ -335,6 +387,7 @@ type ToolDescriptor struct {
 type Description struct {
 	Server           string           `json:"server"`
 	Version          string           `json:"version"`
+	ContractVersion  string           `json:"contract_version"`
 	Transport        string           `json:"transport"`
 	ProtocolVersions []string         `json:"protocol_versions"`
 	ReadOnly         bool             `json:"read_only"`
@@ -354,6 +407,7 @@ func (s *Server) Describe(limits Limits) Description {
 	out := Description{
 		Server:           s.name,
 		Version:          s.version,
+		ContractVersion:  ContractVersion,
 		Transport:        "stdio",
 		ProtocolVersions: supportedProtocolVersions,
 		ReadOnly:         true,

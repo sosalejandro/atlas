@@ -117,6 +117,15 @@ type IngestOptions struct {
 	// just get no pattern with it.
 	GeneratedGlobs []string
 
+	// IndexCommit and TreeRoot record what this index is an index OF: the
+	// commit HEAD pointed at when the scan started, and the absolute tree
+	// it walked. They are stamped inside the ingest transaction (see
+	// index_provenance.go) and read back by `grunnr mcp`, which stamps them
+	// onto every tool result so a consumer can tell which repository and
+	// which revision an answer describes. Empty values are not stamped.
+	IndexCommit string
+	TreeRoot    string
+
 	// rowAtATime forces the pre-batching symbol and edge writers: one
 	// prepared statement per row, exactly as this package wrote them
 	// before issue #109.
@@ -608,6 +617,13 @@ func (s *Store) Ingest(ctx context.Context, idx *codeindex.Index, opts ...Ingest
 		return nil, fmt.Errorf("store ingest skipped ledger: %w", err)
 	}
 	stats.SkippedFilesRecorded = recorded
+
+	if err := stampIndexProvenanceTx(ctx, qtx, IndexProvenance{
+		IndexCommit: opt.IndexCommit,
+		TreeRoot:    opt.TreeRoot,
+	}); err != nil {
+		return nil, fmt.Errorf("store ingest provenance: %w", err)
+	}
 
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("store ingest: commit: %w", err)
