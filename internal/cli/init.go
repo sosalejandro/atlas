@@ -142,6 +142,8 @@ func runInit(
 	// this the ledger init writes names no config line at all.
 	stats, err := s.Ingest(ctx, idx, store.IngestOptions{
 		GeneratedGlobs: loaded.Scan.Generated,
+		IndexCommit:    currentGitRef(rootDir),
+		TreeRoot:       rootDir,
 	})
 	if err != nil {
 		return fmt.Errorf("ingest project: %w", err)

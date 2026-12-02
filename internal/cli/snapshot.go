@@ -86,7 +86,9 @@ func runSnapshot(cmd *cobra.Command, rootArg, ref, note string, includeAudit boo
 	// index built from a different set of generated-code rules would
 	// overwrite the ledger with a walk the operator never ran: a later
 	// `grunnr scan --skipped` would then answer about the snapshot's
-	// configuration instead of the scan's.
+	// configuration instead of the scan's. Provenance follows the same
+	// rule: the recorded commit is the ref on the snapshot row, which is
+	// HEAD unless the operator said otherwise.
 	idx, _, err := indexProjectFromConfig(ctx, rootDir, true, nil, false)
 	if err != nil {
 		return fmt.Errorf("snapshot: index %s: %w", rootDir, err)
@@ -103,6 +105,8 @@ func runSnapshot(cmd *cobra.Command, rootArg, ref, note string, includeAudit boo
 	// separately.
 	if _, err := s.Ingest(ctx, idx, store.IngestOptions{
 		GeneratedGlobs: loaded.Scan.Generated,
+		IndexCommit:    ref,
+		TreeRoot:       rootDir,
 	}); err != nil {
 		return fmt.Errorf("snapshot: ingest: %w", err)
 	}

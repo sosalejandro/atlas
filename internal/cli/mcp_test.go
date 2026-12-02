@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sosalejandro/grunnr/packages/mcp"
 	"github.com/sosalejandro/grunnr/packages/shared"
 	"github.com/sosalejandro/grunnr/packages/store"
 )
@@ -158,6 +159,20 @@ func TestMCP_ServesAHandshakeAndAToolCallOverStdio(t *testing.T) {
 	sc, ok := call["structuredContent"].(map[string]any)
 	if !ok {
 		t.Fatalf("tools/call result carries no structuredContent: %v", responses[2])
+	}
+	// The response contract rides every tool result over the real server:
+	// the version a consumer gates on, and the provenance of the index it
+	// just queried. This store was seeded by hand, not scanned, so the
+	// honest provenance here is empty — "not attested" — which is itself
+	// part of what the field must be able to say.
+	if sc["contract_version"] != mcp.ContractVersion {
+		t.Errorf("contract_version = %v, want %q", sc["contract_version"], mcp.ContractVersion)
+	}
+	if _, has := sc["index_commit"]; !has {
+		t.Errorf("find_feature over the CLI carries no index_commit: %v", sc)
+	}
+	if _, has := sc["tree_root"]; !has {
+		t.Errorf("find_feature over the CLI carries no tree_root: %v", sc)
 	}
 	feats, _ := sc["features"].([]any)
 	if len(feats) != 1 {

@@ -185,9 +185,12 @@ func runScan(
 	// The configured globs travel with the ingest so the ledger can record
 	// WHICH pattern claimed each excluded file. The index carries the rule
 	// but not the pattern, and the pattern is the half an operator can act
-	// on.
+	// on. The commit and the tree root travel with it too, so the store
+	// records what this index is an index OF the moment it is written.
 	stats, err := s.Ingest(ctx, idx, store.IngestOptions{
 		GeneratedGlobs: loaded.Scan.Generated,
+		IndexCommit:    currentGitRef(rootDir),
+		TreeRoot:       rootDir,
 	})
 	if err != nil {
 		return fmt.Errorf("ingest project: %w", err)

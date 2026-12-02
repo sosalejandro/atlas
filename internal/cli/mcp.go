@@ -84,14 +84,15 @@ func runMCP(cmd *cobra.Command, limits mcp.Limits) error {
 	index := mcp.FromStore(s)
 	version, _, _ := resolveBuildInfo()
 	srv, err := mcp.New(mcp.Options{
-		Name:      "grunnr",
-		Version:   version,
-		Graph:     index,
-		Coverage:  index,
-		Scorer:    index.Scorer(),
-		Freshness: freshnessHook(s, loaded.repoRoot),
-		Doctor:    doctorHook(s, dbPath, loaded.repoRoot),
-		Limits:    limits,
+		Name:       "grunnr",
+		Version:    version,
+		Graph:      index,
+		Coverage:   index,
+		Scorer:     index.Scorer(),
+		Freshness:  freshnessHook(s, loaded.repoRoot),
+		Doctor:     doctorHook(s, dbPath, loaded.repoRoot),
+		Provenance: provenanceHook(s),
+		Limits:     limits,
 	})
 	if err != nil {
 		return fmt.Errorf("mcp: build server: %w", err)
@@ -140,6 +141,25 @@ func freshnessHook(s *store.Store, repoRoot string) mcp.FreshnessFunc {
 			out[path] = string(state)
 		}
 		return out, nil
+	}
+}
+
+// provenanceHook lets the server stamp every tool result with what the index
+// is an index OF: the commit the last scan started from, and the tree it
+// walked.
+//
+// It is a closure for the same reason freshnessHook is: keep the read on the
+// store-owning side of the seam. It reads per call rather than once at
+// startup because a re-scan against a server that is already serving must be
+// able to move the answer without a restart — the same freshness reasoning,
+// one level up.
+func provenanceHook(s *store.Store) mcp.ProvenanceFunc {
+	return func(ctx context.Context) (mcp.Provenance, error) {
+		p, err := s.ReadIndexProvenance(ctx)
+		if err != nil {
+			return mcp.Provenance{}, err
+		}
+		return mcp.Provenance{IndexCommit: p.IndexCommit, TreeRoot: p.TreeRoot}, nil
 	}
 }
 
